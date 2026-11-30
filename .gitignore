@@ -1,0 +1,11 @@
+# macOS system files
+.DS_Store
+._*
+
+# Local build outputs
+NetFairy.app/
+*.app/
+.build/
+
+# Temporary / intermediate generated assets
+generated_images/
