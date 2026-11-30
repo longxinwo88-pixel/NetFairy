@@ -45,12 +45,32 @@
 ## 环境要求
 
 - **系统**：macOS 12.0 或更新版本（支持 Apple Silicon 与 Intel Mac）
-- **构建依赖**：Apple Xcode Command Line Tools（纯系统框架：`Cocoa`、`Network`、`SystemConfiguration`、`QuartzCore`，无任何第三方库）
+- **直接运行**：前往 [Releases 页面](https://github.com/longxinwo88-pixel/NetFairy/releases/latest) 下载预编译安装包，**无需安装开发工具**
+- **源码编译依赖**：如需自行编译，仅需 Apple Xcode Command Line Tools（纯系统框架：`Cocoa`、`Network`、`SystemConfiguration`、`QuartzCore`，无第三方库）
 - **运行权限**：普通用户权限即可，无需 `sudo`
 
 ---
 
-## 快速构建与安装
+## 直接下载安装（推荐，无需编译环境）
+
+前往 **[GitHub Releases](https://github.com/longxinwo88-pixel/NetFairy/releases/latest)** 按你的 Mac 芯片架构下载对应压缩包：
+
+| 安装包 | 适用机型 | 说明 |
+| --- | --- | --- |
+| `NetFairy-v0.2-macOS-AppleSilicon-arm64.zip` | Apple Silicon（M1 / M2 / M3 / M4 系列） | 原生 `arm64` 编译，体积更小 |
+| `NetFairy-v0.2-macOS-Intel-x86_64.zip` | Intel 芯片 Mac | 原生 `x86_64` 编译 |
+| `NetFairy-v0.2-macOS-Universal.zip` | 所有 Mac（Apple Silicon + Intel 通用） | 不确定芯片型号时直接选此包 |
+
+### 安装步骤
+1. 下载对应 `.zip` 并解压得到 `NetFairy.app`。
+2. 将 `NetFairy.app` 拖入 **应用程序（`/Applications`）** 文件夹，双击打开即可。
+3. **首次打开提示说明**：由于本项目为免费个人开源软件，采用本地临时签名（未经过 Apple 付费开发者公证），首次从浏览器下载打开时 macOS 可能会提示「无法验证 / 未打开」：
+   - 点击弹窗中的 **「完成」**（请勿点「移到废纸篓」）；
+   - 打开 **系统设置 → 隐私与安全性**，滑到页面底部找到 NetFairy 提示并点击 **「仍要打开」**，之后即可正常直接启动。
+
+---
+
+## 从源码编译（开发者）
 
 1. 如尚未安装 Apple 命令行开发工具，在终端执行：
 

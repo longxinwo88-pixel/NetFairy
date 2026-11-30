@@ -4,7 +4,16 @@
 - macOS 12.0 或更新版本，支持 Apple Silicon 与 Intel Mac。
 - 构建需要 Apple Xcode Command Line Tools；运行监控本身无需管理员权限。
 
-二、编译与安装
+二、安装方式
+方式 A：直接下载预编译版（推荐，无需开发工具）
+1. 前往 GitHub Releases（https://github.com/longxinwo88-pixel/NetFairy/releases/latest）按机型架构下载：
+   - Apple Silicon（M1/M2/M3/M4）：NetFairy-v0.2-macOS-AppleSilicon-arm64.zip
+   - Intel 芯片 Mac：NetFairy-v0.2-macOS-Intel-x86_64.zip
+   - 通用版（双架构合一，不确定芯片型号可选此包）：NetFairy-v0.2-macOS-Universal.zip
+2. 解压后将 NetFairy.app 拖入「应用程序（/Applications）」文件夹并双击打开。
+3. 首次打开若 macOS 提示「无法验证 / 未打开」，点击「完成」（勿点「移到废纸篓」），前往「系统设置 → 隐私与安全性」底部点击「仍要打开」即可。
+
+方式 B：从源码自行编译
 1. 打开终端，如未安装命令行开发工具，先执行：
    xcode-select --install
 2. 在终端进入本目录并运行：
