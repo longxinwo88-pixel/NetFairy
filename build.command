@@ -17,10 +17,13 @@ trap 'rm -rf "$STAGING"' EXIT
 mkdir -p "$STAGING/NetFairy.app/Contents/MacOS" "$STAGING/NetFairy.app/Contents/Resources"
 install -m 644 Info.plist "$STAGING/NetFairy.app/Contents/Info.plist"
 install -m 644 Assets/*.png "$STAGING/NetFairy.app/Contents/Resources/"
-xcrun swiftc -O -module-cache-path "$STAGING/ModuleCache" -framework Cocoa -framework Network -framework SystemConfiguration -framework QuartzCore NetMonitor.swift -o "$STAGING/NetFairy.app/Contents/MacOS/NetFairy"
+/usr/bin/ditto Assets/Motion "$STAGING/NetFairy.app/Contents/Resources/Motion"
+MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Info.plist)
+xcrun swiftc -target "$(uname -m)-apple-macosx$MIN_OS" -O -module-cache-path "$STAGING/ModuleCache" -framework Cocoa -framework Network -framework SystemConfiguration -framework QuartzCore NetMonitor.swift -o "$STAGING/NetFairy.app/Contents/MacOS/NetFairy"
 codesign --force --sign - "$STAGING/NetFairy.app"
 # Keep the running app intact until compilation and signing have succeeded.
 if [[ "${NETFAIRY_LAUNCH:-1}" == 1 ]]; then pkill -x NetFairy >/dev/null 2>&1 || true; fi
+if [[ -n "$APP" && "$APP" != "/" ]]; then rm -rf "$APP"; fi
 mkdir -p "$APP"
 /usr/bin/ditto "$STAGING/NetFairy.app" "$APP"
 if [[ "${NETFAIRY_LAUNCH:-1}" == 1 ]]; then open "$APP"; fi

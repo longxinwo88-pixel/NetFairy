@@ -1,3 +1,4 @@
+import ImageIO
 import Cocoa
 import Network
 import SystemConfiguration
@@ -238,6 +239,107 @@ final class AnimatedFairyView: NSView {
     private var blinkToken = 0
     private var expressionMotionEnabled = false
     private var isSmiling = false
+    private let portrait = CALayer()
+    private let gestureLayer = CALayer()
+    private var spiritID = "butterfly"
+    private lazy var catFrames = ["A", "B", "C", "D"].compactMap { Self.loadCGImage("CatEar" + $0) }
+    private struct Clip: Decodable {
+        let sequence: [Int]
+        let holds: [Double]
+        let count: Int
+    }
+    private static let clips: [String: Clip] = {
+        guard let url = Bundle.main.url(forResource: "clips", withExtension: "json", subdirectory: "Motion"),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: Clip].self, from: data)) ?? [:]
+    }()
+    private var poses: [CGImage] = []
+    private var nextGesture = Date.distantFuture
+    private var hoverTimer: Timer?
+    private var hoverArea: NSTrackingArea?
+    private var gestureEnabled = false
+    private var previousGesture = Date.distantPast
+
+    private func restorePortrait() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        gestureLayer.isHidden = true
+        let butterfly = spiritID == "butterfly"
+        portrait.isHidden = butterfly
+        bodyLayer.isHidden = !butterfly
+        wingPlane.isHidden = !butterfly
+    }
+
+    func showSpirit(_ id: String, name: String) {
+        guard spiritID != id || poses.isEmpty else { return }
+        spiritID = id
+        needsLayout = true
+        currentTempo = ""
+        previousGesture = .distantPast
+        nextGesture = Date().addingTimeInterval(1)
+        hoverTimer?.invalidate()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gestureLayer.removeAllAnimations()
+        portrait.removeAllAnimations()
+        poses = (0..<(Self.clips[id]?.count ?? 0)).compactMap { index in
+            guard let url = Bundle.main.url(forResource: "\(id)-\(index)", withExtension: "png", subdirectory: "Motion"),
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+        let idle = Self.clips[id]?.sequence.first ?? 0
+        portrait.contents = poses.indices.contains(idle) ? poses[idle] : Self.loadCGImage(id)
+        restorePortrait()
+        CATransaction.commit()
+        setAccessibilityLabel(name + "，展开或收起监控面板")
+    }
+
+    private func playGesture() {
+        guard gestureEnabled, window?.isVisible == true,
+              Date().timeIntervalSince(previousGesture) > 4,
+              let clip = Self.clips[spiritID], poses.count == clip.count else { return }
+        let duration = clip.holds.reduce(0, +)
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.values = clip.sequence.map { poses[$0] } + [poses[clip.sequence[0]]]
+        var elapsed = 0.0
+        animation.keyTimes = [NSNumber(value: 0)] + clip.holds.map { hold in
+            elapsed += hold
+            return NSNumber(value: elapsed / duration)
+        }
+        animation.duration = duration
+        animation.calculationMode = .discrete
+        previousGesture = Date()
+        nextGesture = Date().addingTimeInterval(duration + Double.random(in: 15...34))
+        let started = previousGesture
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Keep a real image on the layer before the first frame and after CA removes the clip.
+        gestureLayer.contents = poses[clip.sequence.last!]
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self = self, self.previousGesture == started else { return }
+            self.restorePortrait()
+        }
+        portrait.isHidden = true
+        gestureLayer.isHidden = false
+        wingPlane.isHidden = true
+        bodyLayer.isHidden = true
+        gestureLayer.add(animation, forKey: "gesture")
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = hoverArea { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+    override func mouseEntered(with event: NSEvent) {
+        hoverTimer?.invalidate()
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in self?.playGesture() }
+    }
+    override func mouseExited(with event: NSEvent) { hoverTimer?.invalidate() }
     private var currentTempo = ""
     private var isSleeping = false
     private var downPoint: NSPoint = .zero
@@ -336,6 +438,12 @@ final class AnimatedFairyView: NSView {
         wingPlane.addSublayer(rightWingLayer)
         rigLayer.addSublayer(wingPlane)
         rigLayer.addSublayer(bodyLayer)
+        portrait.contentsGravity = .resizeAspect
+        portrait.isHidden = true
+        rigLayer.addSublayer(portrait)
+        gestureLayer.contentsGravity = .resizeAspect
+        gestureLayer.isHidden = true
+        rigLayer.addSublayer(gestureLayer)
         layer?.addSublayer(rigLayer)
 
         toolTip = "点击仙子展开或收起，拖动可移动浮窗"
@@ -356,7 +464,24 @@ final class AnimatedFairyView: NSView {
         let fit = min(bounds.width / Self.artworkSize.width, bounds.height / Self.artworkSize.height)
         let canvas = CGSize(width: Self.artworkSize.width * fit, height: Self.artworkSize.height * fit)
         rigLayer.bounds = CGRect(origin: .zero, size: canvas)
-        rigLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        rigLayer.position = CGPoint(x: bounds.midX, y: canvas.height / 2)
+        // Optical sizing uses visible fur, fins and petals, anchored at the paws.
+        // Keep the same scale throughout a clip so crouching never inflates the pet.
+        let visibleHeight: CGFloat
+        switch spiritID {
+        case "butterfly": visibleHeight = 246
+        case "peony": visibleHeight = 292
+        case "rooster": visibleHeight = 311
+        case "cloud-bunny", "moon-cat": visibleHeight = 302
+        case "cloud-alpaca": visibleHeight = 296
+        default: visibleHeight = 312
+        }
+        let spriteScale = min(bounds.height / visibleHeight, bounds.width / 420)
+        let spriteSize = CGSize(width: 420 * spriteScale, height: 320 * spriteScale)
+        let spriteFrame = CGRect(x: canvas.width / 2 - spriteSize.width / 2, y: 0,
+                                 width: spriteSize.width, height: spriteSize.height)
+        portrait.frame = spriteFrame
+        gestureLayer.frame = spriteFrame
         wingPlane.frame = rigLayer.bounds
         for (wing, root, width) in [(leftWingLayer, Self.leftRoot, CGFloat(338)),
                                     (rightWingLayer, Self.rightRoot, CGFloat(244))] {
@@ -408,7 +533,13 @@ final class AnimatedFairyView: NSView {
         alphaValue = offline ? 0.58 : 1.0
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let animateExpressions = visible && !reduceMotion && !offline
+        gestureEnabled = visible && !reduceMotion && !offline
+        if !gestureEnabled { gestureLayer.removeAnimation(forKey: "gesture") }
+        if gestureLayer.animation(forKey: "gesture") == nil {
+            restorePortrait()
+            if Date() >= nextGesture { playGesture() }
+        }
+        let animateExpressions = visible && !reduceMotion && !offline && spiritID == "butterfly"
         if offline != isSleeping || animateExpressions != expressionMotionEnabled {
             isSleeping = offline
             expressionMotionEnabled = animateExpressions
@@ -426,37 +557,50 @@ final class AnimatedFairyView: NSView {
             rightWingLayer.removeAnimation(forKey: "wingFlap")
             rigLayer.removeAnimation(forKey: "breathe")
 
+            portrait.removeAnimation(forKey: "earTwitch")
+            if spiritID == "moon-cat", tempoKey != "paused", !offline,
+               let open = portrait.contents, catFrames.count == 4 {
+                let twitch = CAKeyframeAnimation(keyPath: "contents")
+                twitch.values = [open, catFrames[0], catFrames[1], open, catFrames[2], catFrames[3], open, catFrames[2], open, open]
+                twitch.keyTimes = [0, 0.02, 0.04, 0.06, 0.18, 0.20, 0.22, 0.67, 0.69, 1]
+                twitch.calculationMode = .discrete
+                twitch.duration = 4.8
+                twitch.repeatCount = .infinity
+                portrait.add(twitch, forKey: "earTwitch")
+            }
             if tempoKey != "paused" {
-                let dur: CFTimeInterval = tempoKey == "fast" ? 1.55 : tempoKey == "slow" ? 4.4 : 2.65
-                let ampZ: CGFloat = tempoKey == "fast" ? 5.5 : tempoKey == "slow" ? 2.0 : 4.0
-                let ampY: CGFloat = tempoKey == "fast" ? 22.0 : tempoKey == "slow" ? 9.0 : 17.0
+                if spiritID == "butterfly" {
+                    let dur: CFTimeInterval = tempoKey == "fast" ? 1.55 : tempoKey == "slow" ? 4.4 : 2.65
+                    let ampZ: CGFloat = tempoKey == "fast" ? 5.5 : tempoKey == "slow" ? 2.0 : 4.0
+                    let ampY: CGFloat = tempoKey == "fast" ? 22.0 : tempoKey == "slow" ? 9.0 : 17.0
 
-                let lAnim = CAKeyframeAnimation(keyPath: "transform")
-                lAnim.values = [
-                    NSValue(caTransform3D: wingTransform(rotZDeg: 0, rotYDeg: 0)),
-                    NSValue(caTransform3D: wingTransform(rotZDeg: -ampZ, rotYDeg: ampY)),
-                    NSValue(caTransform3D: wingTransform(rotZDeg: ampZ * 0.45, rotYDeg: -ampY * 0.35)),
-                    NSValue(caTransform3D: wingTransform(rotZDeg: -ampZ * 0.65, rotYDeg: ampY * 0.65)),
-                    NSValue(caTransform3D: wingTransform(rotZDeg: 0, rotYDeg: 0))
-                ]
-                lAnim.keyTimes = [0.0, 0.24, 0.52, 0.76, 1.0]
-                lAnim.timingFunctions = (0..<4).map { _ in CAMediaTimingFunction(name: .easeInEaseOut) }
-                lAnim.duration = dur; lAnim.repeatCount = .infinity; lAnim.isRemovedOnCompletion = false
-                leftWingLayer.add(lAnim, forKey: "wingFlap")
+                    let lAnim = CAKeyframeAnimation(keyPath: "transform")
+                    lAnim.values = [
+                        NSValue(caTransform3D: wingTransform(rotZDeg: 0, rotYDeg: 0)),
+                        NSValue(caTransform3D: wingTransform(rotZDeg: -ampZ, rotYDeg: ampY)),
+                        NSValue(caTransform3D: wingTransform(rotZDeg: ampZ * 0.45, rotYDeg: -ampY * 0.35)),
+                        NSValue(caTransform3D: wingTransform(rotZDeg: -ampZ * 0.65, rotYDeg: ampY * 0.65)),
+                        NSValue(caTransform3D: wingTransform(rotZDeg: 0, rotYDeg: 0))
+                    ]
+                    lAnim.keyTimes = [0.0, 0.24, 0.52, 0.76, 1.0]
+                    lAnim.timingFunctions = (0..<4).map { _ in CAMediaTimingFunction(name: .easeInEaseOut) }
+                    lAnim.duration = dur; lAnim.repeatCount = .infinity; lAnim.isRemovedOnCompletion = false
+                    leftWingLayer.add(lAnim, forKey: "wingFlap")
 
-                let rAnim = CAKeyframeAnimation(keyPath: "transform")
-                rAnim.values = [
-                    NSValue(caTransform3D: wingTransform(rotZDeg: 0, rotYDeg: 0)),
-                    NSValue(caTransform3D: wingTransform(rotZDeg: ampZ, rotYDeg: -ampY)),
-                    NSValue(caTransform3D: wingTransform(rotZDeg: -ampZ * 0.45, rotYDeg: ampY * 0.35)),
-                    NSValue(caTransform3D: wingTransform(rotZDeg: ampZ * 0.65, rotYDeg: -ampY * 0.65)),
-                    NSValue(caTransform3D: wingTransform(rotZDeg: 0, rotYDeg: 0))
-                ]
-                rAnim.keyTimes = lAnim.keyTimes
-                rAnim.timingFunctions = lAnim.timingFunctions
-                rAnim.duration = dur; rAnim.repeatCount = .infinity; rAnim.isRemovedOnCompletion = false
-                rightWingLayer.add(rAnim, forKey: "wingFlap")
+                    let rAnim = CAKeyframeAnimation(keyPath: "transform")
+                    rAnim.values = [
+                        NSValue(caTransform3D: wingTransform(rotZDeg: 0, rotYDeg: 0)),
+                        NSValue(caTransform3D: wingTransform(rotZDeg: ampZ, rotYDeg: -ampY)),
+                        NSValue(caTransform3D: wingTransform(rotZDeg: -ampZ * 0.45, rotYDeg: ampY * 0.35)),
+                        NSValue(caTransform3D: wingTransform(rotZDeg: ampZ * 0.65, rotYDeg: -ampY * 0.65)),
+                        NSValue(caTransform3D: wingTransform(rotZDeg: 0, rotYDeg: 0))
+                    ]
+                    rAnim.keyTimes = lAnim.keyTimes
+                    rAnim.timingFunctions = lAnim.timingFunctions
+                    rAnim.duration = dur; rAnim.repeatCount = .infinity; rAnim.isRemovedOnCompletion = false
+                    rightWingLayer.add(rAnim, forKey: "wingFlap")
 
+                }
                 let breathe = CABasicAnimation(keyPath: "transform.translation.y")
                 breathe.fromValue = -1.2; breathe.toValue = 1.6
                 breathe.duration = tempoKey == "fast" ? 2.0 : 3.2
@@ -517,7 +661,7 @@ final class AnimatedFairyView: NSView {
     }
 
     func triggerCheerfulSmile() {
-        guard !isSleeping else { return }
+        guard spiritID == "butterfly", !isSleeping else { return }
         performSmile()
     }
 
@@ -623,7 +767,9 @@ final class App: NSObject, NSApplicationDelegate {
     private var publicBusy = false
     private var top = true; private var compact = true
     private var miniRoot: NSStackView!; private var fullRoot: NSStackView!
-    private var miniConstraints: [NSLayoutConstraint] = []; private var fullConstraints: [NSLayoutConstraint] = []
+    private var miniLayout: (top: NSLayoutConstraint, constraints: [NSLayoutConstraint])!
+    private var fullLayout: (top: NSLayoutConstraint, constraints: [NSLayoutConstraint])!
+    private var spiritHeadroom: CGFloat = 0
     private var backdrop: FeatheredGlassView!; private var backdropTop: NSLayoutConstraint!
     private var fairyView: AnimatedFairyView!; private var fairyWidth: NSLayoutConstraint!; private var fairyHeight: NSLayoutConstraint!
     private var uploadCard: NSStackView?; private var uploadHeader: NSTextField?
@@ -670,17 +816,25 @@ final class App: NSObject, NSApplicationDelegate {
         if name == "↓ 下载" { miniDown?.stringValue = "↓ " + value }
         if name == "↑ 上传" { miniUp?.stringValue = "↑ " + value }
     }
-    func attach(_ root: NSStackView, to container: NSView, side: CGFloat, top: CGFloat) -> [NSLayoutConstraint] {
+    func attach(_ root: NSStackView, to container: NSView, side: CGFloat, top: CGFloat) -> (top: NSLayoutConstraint, constraints: [NSLayoutConstraint]) {
         container.addSubview(root)
-        return [root.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: side), root.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -side), root.topAnchor.constraint(equalTo: container.topAnchor, constant: top)]
+        let topConstraint = root.topAnchor.constraint(equalTo: container.topAnchor, constant: top)
+        return (topConstraint, [
+            root.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: side),
+            root.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -side),
+            topConstraint
+        ])
     }
     func applyLayoutMode() {
-        NSLayoutConstraint.deactivate(compact ? fullConstraints : miniConstraints)
+        NSLayoutConstraint.deactivate(compact ? fullLayout.constraints : miniLayout.constraints)
         miniRoot.isHidden = !compact; fullRoot.isHidden = compact
-        backdropTop.constant = compact ? 74 : 86
-        fairyWidth.constant = compact ? 276 : 334
-        fairyHeight.constant = compact ? 96 : 116
-        NSLayoutConstraint.activate(compact ? miniConstraints : fullConstraints)
+        // Grow the sprite area upward from the speed strip.
+        backdropTop.constant = (compact ? 105 : 111) + spiritHeadroom
+        fairyWidth.constant = compact ? 236 : 312
+        fairyHeight.constant = (compact ? 124 : 134) + spiritHeadroom
+        miniLayout.top.constant = 135 + spiritHeadroom
+        fullLayout.top.constant = 146 + spiritHeadroom
+        NSLayoutConstraint.activate(compact ? miniLayout.constraints : fullLayout.constraints)
     }
     func refreshFairy() {
         let accent = accents[themeIndex]
@@ -734,14 +888,14 @@ final class App: NSObject, NSApplicationDelegate {
             backdropTop,
             backdrop.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
-        miniRoot = stack(.vertical, spacing: 3); miniConstraints = attach(miniRoot, to: container, side: 34, top: 104)
+        miniRoot = stack(.vertical, spacing: 3); miniLayout = attach(miniRoot, to: container, side: 24, top: 135)
         miniStatus = text("● 正在检测", size: 11, color: .secondaryLabelColor); miniStatus.alignment = .center; add(miniStatus, to: miniRoot)
         let miniSpeed = stack(.horizontal, spacing: 8); miniSpeed.distribution = .fillEqually
         miniDown = text("↓ —", size: 13, color: downGreen, mono: true); miniDown.alignment = .center
         miniUp = text("↑ —", size: 13, color: accents[themeIndex], mono: true); miniUp.alignment = .center
         miniSpeed.addArrangedSubview(miniDown); miniSpeed.addArrangedSubview(miniUp); add(miniSpeed, to: miniRoot)
-        let root = stack(.vertical, spacing: 7); fullRoot = root; fullConstraints = attach(root, to: container, side: 44, top: 120)
-        let heading = stack(.horizontal, spacing: 8); let name = text("蝶灵 · 网络监控", size: 17, color: ink); name.font = .systemFont(ofSize: 17, weight: .semibold); heading.addArrangedSubview(name)
+        let root = stack(.vertical, spacing: 7); fullRoot = root; fullLayout = attach(root, to: container, side: 44, top: 146)
+        let heading = stack(.horizontal, spacing: 8); let name = text("七灵 · 网络监控", size: 17, color: ink); name.font = .systemFont(ofSize: 17, weight: .semibold); heading.addArrangedSubview(name)
         heading.addArrangedSubview(button("换色", #selector(cycleTheme))); heading.addArrangedSubview(button("隐藏", #selector(toggleWindow))); add(heading, to: root)
         add(line("网络状态", "检测中…"), to: root)
         let speed = stack(.horizontal, spacing: 12); speed.distribution = .fillEqually
@@ -771,37 +925,75 @@ final class App: NSObject, NSApplicationDelegate {
         fairyHeight = fairyView.heightAnchor.constraint(equalToConstant: 96)
         NSLayoutConstraint.activate([
             fairyView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            fairyView.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            fairyView.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
             fairyWidth, fairyHeight
         ])
         if let screen = NSScreen.main { panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - 310, y: screen.visibleFrame.maxY - 176)) }
         resizeWindow(); panel.orderFrontRegardless(); refreshFairy()
     }
-    func resizeWindow() {
-        let previous = panel.frame; let width: CGFloat = compact ? 306 : 428
+    func resizeWindow(topAdjustment: CGFloat = 0) {
+        let previous = panel.frame; let width: CGFloat = compact ? 252 : 428
         applyLayoutMode()
         let root = compact ? miniRoot! : fullRoot!
         panel.contentView?.layoutSubtreeIfNeeded()
-        let height: CGFloat = compact ? 172 : max(640, 120 + root.fittingSize.height + 40)
+        let height: CGFloat = (compact ? 192 : max(660, 146 + root.fittingSize.height + 40)) + spiritHeadroom
         let screen = panel.screen ?? NSScreen.main
         let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let x = max(area.minX, min(previous.maxX-width, area.maxX-width))
-        let y = max(area.minY, min(previous.maxY-height, area.maxY-height))
+        let y = max(area.minY, min(previous.maxY + topAdjustment - height, area.maxY - height))
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
         panel.contentView?.layoutSubtreeIfNeeded()
         backdrop.layoutSubtreeIfNeeded()
         fairyView.layoutSubtreeIfNeeded()
     }
+    private let spirits = [("butterfly", "蝶灵"), ("peony", "牡丹灵"), ("rooster", "歪冠公鸡"), ("moon-cat", "月光猫灵"), ("cloud-bunny", "云朵兔灵"), ("cloud-alpaca", "云团羊驼灵"), ("little-fox", "小狐狸灵")]
+    private let spiritMenu = NSMenu()
+    private var displayedSpirit = ""
+    private func syncSpirit() {
+        let saved = UserDefaults.standard.string(forKey: "NetFairySpirit")
+        let selection = saved.flatMap { ["starlight-jellyfish": "cloud-alpaca", "pearl-fish": "rooster"][$0] ?? $0 }
+        let fixed = spirits.first { $0.0 == selection }
+        let weekday = Calendar.autoupdatingCurrent.component(.weekday, from: Date())
+        let today = spirits[(weekday + 5) % 7]
+        let active = fixed ?? today
+        for item in spiritMenu.items {
+            item.state = item.representedObject as? String == (fixed?.0 ?? "auto") ? .on : .off
+        }
+        spiritMenu.items.first?.title = "按星期自动切换（今天：" + today.1 + "）"
+        guard displayedSpirit != active.0 else { return }
+        displayedSpirit = active.0
+        fairyView.showSpirit(active.0, name: active.1)
+        let headroom: CGFloat = active.0 == "cloud-alpaca" || active.0 == "little-fox" ? 20 : 0
+        if headroom != spiritHeadroom {
+            let heightChange = headroom - spiritHeadroom
+            spiritHeadroom = headroom
+            resizeWindow(topAdjustment: heightChange)
+        }
+        panel.title = active.1 + " · NetFairy"
+        statusItem.button?.toolTip = panel.title
+        refreshFairy()
+    }
+    @objc private func chooseSpirit(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(sender.representedObject as? String, forKey: "NetFairySpirit")
+        syncSpirit()
+    }
     func makeMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.title = "蝶灵"
+        statusItem.button?.title = "七灵"
         let menu = NSMenu(); menu.addItem(withTitle: "显示 / 隐藏浮窗", action: #selector(toggleWindow), keyEquivalent: "").target = self
         menu.addItem(withTitle: "置顶开关", action: #selector(toggleTop), keyEquivalent: "").target = self
         menu.addItem(withTitle: "透明度切换", action: #selector(toggleOpacity), keyEquivalent: "").target = self
         menu.addItem(withTitle: "紧凑 / 展开", action: #selector(toggleCompact), keyEquivalent: "").target = self
         menu.addItem(withTitle: "切换主题色", action: #selector(cycleTheme), keyEquivalent: "").target = self
         menu.addItem(withTitle: "重置会话流量", action: #selector(resetTotals), keyEquivalent: "").target = self
-        menu.addItem(.separator()); menu.addItem(withTitle: "退出蝶灵", action: #selector(quit), keyEquivalent: "q").target = self
+        menu.addItem(.separator()); menu.addItem(withTitle: "退出 NetFairy", action: #selector(quit), keyEquivalent: "q").target = self
+        let chooser = menu.insertItem(withTitle: "选择精灵", action: nil, keyEquivalent: "", at: 1)
+        chooser.submenu = spiritMenu
+        for (id, name) in [("auto", "按星期自动切换")] + spirits {
+            let item = spiritMenu.addItem(withTitle: name, action: #selector(chooseSpirit(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+        }
         statusItem.menu = menu
     }
     @objc func quit() { NSApp.terminate(nil) }
@@ -811,6 +1003,7 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func toggleCompact() { compact.toggle(); resizeWindow(); refreshFairy() }
     @objc func resetTotals() { totalRx = 0; totalTx = 0; last = nil; set("会话下载", "0 B"); set("会话上传", "0 B") }
     func refresh() {
+        syncSpirit()
         guard !busy else { return }; busy = true; tick += 1
         let slow = tick == 1 || tick % 5 == 0
         worker.async { [weak self] in
@@ -861,11 +1054,12 @@ final class App: NSObject, NSApplicationDelegate {
                 graph.down.append(down); graph.up.append(up); graph.down = Array(graph.down.suffix(60)); graph.up = Array(graph.up.suffix(60)); graph.needsDisplay = true
                 statusItem.button?.title = "↓ \(bytes(down, rate: true)) ↑ \(bytes(up, rate: true))"
             } else {
+                statusItem.button?.title = "采样中"
                 set("↓ 下载", "采样中", .systemGreen); set("↑ 上传", "采样中", .systemBlue)
                 graph.down = []; graph.up = []; graph.needsDisplay = true
             }
             last = (name,rx,tx,now)
-        } else { last = nil; set("↓ 下载", "—", .systemGreen); set("↑ 上传", "—", .systemBlue); statusItem.button?.title = "蝶灵" }
+        } else { graph.down = []; graph.up = []; graph.needsDisplay = true; last = nil; set("↓ 下载", "—", .systemGreen); set("↑ 上传", "—", .systemBlue); statusItem.button?.title = "七灵" }
         set("会话下载", bytes(totalRx)); set("会话上传", bytes(totalTx)); refreshFairy()
     }
     @objc func fetchIP() {
